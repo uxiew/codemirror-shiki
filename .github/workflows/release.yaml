@@ -6,6 +6,10 @@ name: Release
 on:
   push:
     branches: ["main"]
+    # 只有版本号可能变化的提交才检查发版，普通提交不触发
+    paths:
+      - package.json
+      - packages/*/package.json
   workflow_dispatch:
 
 concurrency:
@@ -97,15 +101,26 @@ jobs:
             fi
             # pnpm pack 会把 workspace: / catalog: 换成实际版本
             tarball=$(cd "$dir" && pnpm pack --pack-destination "$GITHUB_WORKSPACE/.release" | tail -n1)
-            npm publish "$tarball" --access public --provenance --tag "$tag"
+            if ! npm publish "$tarball" --access public --provenance --tag "$tag"; then
+              # 另一次运行可能刚好发布了同一版本
+              sleep 10
+              npm view "$name@$VERSION" version >/dev/null 2>&1 || exit 1
+              echo "$name@$VERSION 已由其他运行发布，跳过"
+            fi
           done
 
       - name: Create tag and GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git tag "v$VERSION" "$GITHUB_SHA"
-          git push origin "v$VERSION"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            git tag "v$VERSION" "$GITHUB_SHA"
+            git push origin "v$VERSION"
+          fi
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION 已存在"
+            exit 0
+          fi
           flags=--generate-notes
           case "$VERSION" in *-*) flags="$flags --prerelease" ;; esac
           gh release create "v$VERSION" --verify-tag --title "v$VERSION" $flags
